@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # packaging/version.sh derives the version from the commit count.
+          # Keep the checkout on the exact commit passed by the caller.
           fetch-depth: 0
 
       - name: Cache Cargo build
@@ -96,7 +96,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # packaging/version.sh derives the version from the commit count.
+          # Keep the checkout on the exact commit passed by the caller.
           fetch-depth: 0
 
       - name: Cache Cargo build
@@ -237,8 +237,9 @@ jobs:
           mkdir -p "$APP_DIR"
           cp target/x86_64-pc-windows-gnu/release/hotview.exe "$APP_DIR/"
           cp README.md LICENSE packaging/icons/hotview.ico "$APP_DIR/"
-          for pattern in avcodec-*.dll avdevice-*.dll avfilter-*.dll avformat-*.dll avutil-*.dll swresample-*.dll swscale-*.dll; do
-            cp C:/msys64/mingw64/bin/$pattern "$APP_DIR/" 2>/dev/null || true
+          for dll in /c/msys64/mingw64/bin/{avcodec,avdevice,avfilter,avformat,avutil,swresample,swscale}-*.dll; do
+            [ -f "$dll" ] || continue
+            cp "$dll" "$APP_DIR/"
           done
           # Follow the DLL import graph so libgcc/libstdc++/zlib etc. are
           # included as well; the installer must not depend on MSYS2.

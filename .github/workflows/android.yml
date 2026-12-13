@@ -144,12 +144,11 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}"
           VERSION_NAME=$(sh ../packaging/version.sh)
           VERSION_CODE=$((11000 + $(git -C .. rev-list --count HEAD)))
-          GRADLE_ARGS="--no-daemon -PversionName=$VERSION_NAME -PversionCode=$VERSION_CODE"
+          args=(--no-daemon "-PversionName=$VERSION_NAME" "-PversionCode=$VERSION_CODE" :app:assembleRelease)
           if [ "${{ inputs.build_aab }}" = "true" ]; then
-            ./gradlew $GRADLE_ARGS :app:assembleRelease :app:bundleRelease
-          else
-            ./gradlew $GRADLE_ARGS :app:assembleRelease
+            args+=(:app:bundleRelease)
           fi
+          ./gradlew "${args[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
