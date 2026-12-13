@@ -56,6 +56,7 @@ pub struct DesktopSettings {
     pub sort_asc: bool,
     pub grid_size: f32,
     pub auto_play: bool,
+    pub reduce_motion: bool,
     pub loop_video: bool,
     pub volume: f32,
     pub muted: bool,
@@ -75,6 +76,7 @@ impl Default for DesktopSettings {
             sort_asc: true,
             grid_size: 168.0,
             auto_play: true,
+            reduce_motion: false,
             loop_video: false,
             volume: 1.0,
             muted: false,
@@ -116,6 +118,7 @@ impl DesktopSettings {
                         settings.grid_size = v.clamp(104.0, 320.0);
                     }
                 }
+                "reduce_motion" => settings.reduce_motion = value == "true" || value == "1",
                 "auto_play" => settings.auto_play = value != "false" && value != "0",
                 "loop_video" => settings.loop_video = value == "true" || value == "1",
                 "volume" => {
@@ -161,6 +164,7 @@ impl DesktopSettings {
         out.push_str(&format!("sort_by={}\n", self.sort_by.code()));
         out.push_str(&format!("sort_asc={}\n", self.sort_asc));
         out.push_str(&format!("grid_size={:.1}\n", self.grid_size));
+        out.push_str(&format!("reduce_motion={}\n", self.reduce_motion));
         out.push_str(&format!("auto_play={}\n", self.auto_play));
         out.push_str(&format!("loop_video={}\n", self.loop_video));
         out.push_str(&format!("volume={:.3}\n", self.volume));

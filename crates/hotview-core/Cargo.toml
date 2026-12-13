@@ -1,6 +1,6 @@
 [package]
 name = "hotview-core"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
 description = "Decoding and frame pipeline core for the Hotview media viewer"
 license = "Apache-2.0"
@@ -23,7 +23,8 @@ image = { version = "0.25", default-features = false, features = [
     "tga",
     "rayon",
 ] }
-log = "0.4"
+moxcms = { version = "0.8", default-features = false }
+log = { version = "0.4", optional = true }
 rayon = "1.12"
 thiserror = "2"
 
@@ -47,4 +48,8 @@ default = []
 ffmpeg = ["dep:ffmpeg-next"]
 audio = ["ffmpeg"]
 # Android hardware video decoding through NDK MediaCodec.
-mediacodec = ["dep:ndk-sys"]
+mediacodec = ["dep:ndk-sys", "dep:log"]
+
+[[example]]
+name = "probe"
+required-features = ["ffmpeg"]

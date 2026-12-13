@@ -11,20 +11,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use jni::objects::{GlobalRef, JByteBuffer, JObject};
-use jni::sys::{jboolean, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE};
-use jni::JNIEnv;
-use hotview_core::video::mediacodec::{MediaCodecAudioDecoder, MediaCodecDecoder};
 use hotview_core::video::AudioDecoder;
+use hotview_core::video::mediacodec::{MediaCodecAudioDecoder, MediaCodecDecoder};
 use hotview_core::{
-    decode_bytes, may_contain_animation_bytes, probe_image_dimensions_bytes, scale_to_fit,
-    MediaFrame,
+    MediaFrame, decode_bytes, may_contain_animation_bytes, probe_image_dimensions_bytes,
+    scale_to_fit,
 };
 use hotview_render::GpuContext;
-use ndk_sys::{ANativeWindow_fromSurface, ANativeWindow_release, ANativeWindow};
+use jni::JNIEnv;
+use jni::objects::{GlobalRef, JByteBuffer, JObject};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
+use ndk_sys::{ANativeWindow, ANativeWindow_fromSurface, ANativeWindow_release};
 
 use crate::events::EventSink;
-use crate::renderer::{ack_pair, spawn, Command, SendWindow, Shared};
+use crate::renderer::{Command, SendWindow, Shared, ack_pair, spawn};
 
 /// Refuse to decode images larger than this; Kotlin falls back to the platform
 /// decoder with an appropriate sample size for those.
@@ -55,7 +55,10 @@ fn gpu() -> Result<Arc<GpuContext>, String> {
 }
 
 fn lookup(handle: jlong) -> Option<Arc<Handle>> {
-    registry().lock().ok().and_then(|map| map.get(&handle).cloned())
+    registry()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&handle).cloned())
 }
 
 /// Run `f`, turning panics into the type's default value.
@@ -242,13 +245,20 @@ pub extern "system" fn Java_com_hotsteel_hotview_native_NativeBridge_setImageFil
         if offset > 0 && file.seek(SeekFrom::Start(offset as u64)).is_err() {
             return -1;
         }
-        let result = if length > 0 {
-            file.take(length as u64).read_to_end(&mut bytes)
+        const MAX_ENCODED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+        if length > MAX_ENCODED_IMAGE_BYTES as jlong {
+            return 1;
+        }
+        let limit = if length > 0 {
+            length as u64
         } else {
-            file.read_to_end(&mut bytes)
+            MAX_ENCODED_IMAGE_BYTES + 1
         };
-        if result.is_err() {
+        if file.take(limit).read_to_end(&mut bytes).is_err() {
             return -1;
+        }
+        if bytes.len() as u64 > MAX_ENCODED_IMAGE_BYTES {
+            return 1;
         }
 
         // Animated GIF/WebP goes to the render thread, which paces the frames.
@@ -320,11 +330,7 @@ pub extern "system" fn Java_com_hotsteel_hotview_native_NativeBridge_setVideoFil
                     video: Box::new(video),
                     audio: audio.map(|decoder| Box::new(decoder) as Box<dyn AudioDecoder>),
                 };
-                if send(handle, command) {
-                    0
-                } else {
-                    -1
-                }
+                if send(handle, command) { 0 } else { -1 }
             }
             Err(err) => {
                 log::error!("MediaCodec setup failed: {err}");
@@ -481,11 +487,9 @@ pub extern "system" fn Java_com_hotsteel_hotview_native_NativeBridge_isPlaying(
     _this: JObject,
     handle: jlong,
 ) -> jboolean {
-    caught(|| {
-        match lookup(handle) {
-            Some(entry) if entry.shared.playing.load(Ordering::Relaxed) => JNI_TRUE,
-            _ => JNI_FALSE,
-        }
+    caught(|| match lookup(handle) {
+        Some(entry) if entry.shared.playing.load(Ordering::Relaxed) => JNI_TRUE,
+        _ => JNI_FALSE,
     })
 }
 
@@ -495,11 +499,9 @@ pub extern "system" fn Java_com_hotsteel_hotview_native_NativeBridge_isPrepared(
     _this: JObject,
     handle: jlong,
 ) -> jboolean {
-    caught(|| {
-        match lookup(handle) {
-            Some(entry) if entry.shared.prepared.load(Ordering::Relaxed) => JNI_TRUE,
-            _ => JNI_FALSE,
-        }
+    caught(|| match lookup(handle) {
+        Some(entry) if entry.shared.prepared.load(Ordering::Relaxed) => JNI_TRUE,
+        _ => JNI_FALSE,
     })
 }
 
@@ -509,10 +511,8 @@ pub extern "system" fn Java_com_hotsteel_hotview_native_NativeBridge_hasAudio(
     _this: JObject,
     handle: jlong,
 ) -> jboolean {
-    caught(|| {
-        match lookup(handle) {
-            Some(entry) if entry.shared.has_audio.load(Ordering::Relaxed) => JNI_TRUE,
-            _ => JNI_FALSE,
-        }
+    caught(|| match lookup(handle) {
+        Some(entry) if entry.shared.has_audio.load(Ordering::Relaxed) => JNI_TRUE,
+        _ => JNI_FALSE,
     })
 }

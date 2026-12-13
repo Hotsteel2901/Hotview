@@ -5,7 +5,7 @@
   桌面三端（Windows · macOS · Linux）+ Android（targetSdk 37 / Android 17）
 </p>
 
-Hotview 用一个 Rust 核心完成解码、色彩转换与渲染：桌面端使用 **wgpu + FFmpeg**，
+Hotview 用一个 Rust 核心完成解码、色彩转换与渲染：桌面端使用 **egui/wgpu + FFmpeg**，
 Android 端使用 **wgpu(Vulkan) + NDK MediaCodec 硬件解码**，UI 分别是 egui 与
 **Jetpack Compose + Material 3 Expressive**（含 Monet 动态取色与 Haze 液态玻璃）。
 
@@ -16,7 +16,7 @@ Android 端使用 **wgpu(Vulkan) + NDK MediaCodec 硬件解码**，UI 分别是 
 
 ## 安装
 
-所有安装包由 `Release` 工作流构建，版本号与 tag 同步（`v1.MM.PP`）。
+安装包由 `Release` 工作流构建。应用与包名使用 `packaging/version.sh` 指向的 SemVer，GitHub 数字 tag 保持兼容旧发布记录。
 
 | 平台 | 文件 | 安装 |
 | --- | --- | --- |
@@ -34,12 +34,19 @@ Android 端使用 **wgpu(Vulkan) + NDK MediaCodec 硬件解码**，UI 分别是 
   「未知发布者」，点「更多信息 → 仍要运行」即可。
 - macOS 包内置 FFmpeg 动态库，但未做 Apple 公证：第一次打开需在「应用程序」中右键 → 打开，
   或在 系统设置 → 隐私与安全性 中点击「仍要打开」（DMG 内附 `INSTALL.txt`）。
-- 版本号由提交数推导（tag = `10000 + commits`），Android 的 `versionCode` 也使用同一个提交数，
-  因此后续 APK 可以覆盖升级。
+- 自 1.1.0 起，Android CI 的 `versionCode` 为 `11000 + commits`，高于旧发布的计数。仍须同一应用包名及签名方可覆盖升级。
 
 ---
 
 ## 特性
+
+### 1.1.0
+- 桌面相册改为虚拟化行，后台缩略图队列有上限，缩略图纹理按约 96 MiB 估算限制，而不是按张数估算。
+- 桌面看图使用两个工作线程，仅保留最新的待处理请求。切图时丢弃过期结果，部分第三方解码调用自身不可中断。
+- Android 首启不主动索取整个相册权限，支持系统照片选择器、其他应用的打开/分享和宽屏导航轨。
+- 静态图支持 RGB ICC 到 sRGB、EXIF 方向和 Alpha 感知缩放；YUV 可无额外 CPU 平面复制地渲染 NV21。
+- 桌面设置增加「减少界面动效」。安装图标、Android 操作图标与 Pages 视觉采用原创取景框标志。
+- [English quick start](README.en.md) · [验证与已知限制](QA.md)
 
 ### 通用
 - 图片解码（纯 Rust `image` crate，自动应用 EXIF 方向）：
@@ -48,7 +55,7 @@ Android 端使用 **wgpu(Vulkan) + NDK MediaCodec 硬件解码**，UI 分别是 
 - **动图播放**：GIF 与动画 WebP 按文件自身的帧延迟播放并循环，单帧 GIF / 静态 WebP 自动按普通图片处理（APNG 当前仅显示首帧）
 - **透明背景**：透明图片正确做 Alpha 合成，透明区域残留的原始 RGB 不再泄漏到画面（此前会渲染成蓝色）；
   桌面端查看器可切换 深色 / 棋盘格 / 浅色 背景（`B`），Android 端合成到查看器背景
-- 视频解码：桌面端 FFmpeg 全格式；Android 端 MediaCodec 硬件解码
+- 视频解码：桌面端 FFmpeg 支持构建所带的本地格式；Android 端 MediaCodec 硬件解码
   （H.264 / HEVC / VP8 / VP9 / AV1 / MPEG-4，取决于设备解码器）
 - **视频声音**：两端都有声音，音频时钟作为主时钟做音画同步
   - 桌面：FFmpeg 解码 + `swresample` → cpal 输出
@@ -74,7 +81,7 @@ Android 端使用 **wgpu(Vulkan) + NDK MediaCodec 硬件解码**，UI 分别是 
   expressive 圆角体系，动态 Monet 取色（Android 12+ 直接读取壁纸主题，
   低版本回退到内置配色），可切换 跟随系统 / 浅色 / 深色
 - **液态玻璃悬浮底栏**：Haze 2 实时模糊 + 滑动指示器 + 拖拽切换 + 按压回弹
-- **图标**：自适应图标（前景光圈 + 火焰，夜景渐变背景）+ **monochrome 单色层**，
+- **图标**：自适应图标（取景框 + 双峰，深紫背景）+ **monochrome 单色层**，
   Android 13+ 上跟随壁纸实现 MD3E 动态取色（Material You 主题图标）
 - **动效**：页面切换共享动效、缩略图首次进场从空白错落浮现（已加载过的缩略图
   在回滚/下滑再次出现时只做轻微依次抖动，不再重播空白淡入）、卡片按压缩放、渐变骨架屏、
@@ -97,15 +104,9 @@ Android 端使用 **wgpu(Vulkan) + NDK MediaCodec 硬件解码**，UI 分别是 
 
 `docs/` 是一份纯静态的 GitHub Pages 落地页（零构建、零依赖）：
 
-- **语言**：自动检测浏览器语言，也可手动切换（中文 / English / 日本語 / Deutsch / Русский），
-  选择会记住并在下次访问恢复
-- **主题**：跟随系统 / 浅色 / 深色 三态循环切换（含 View Transitions 过渡），
-  系统主题变化时自动跟随
-- **动效**：循环类 —— 漂移光斑、呼吸光圈、火星上升、格式走马灯、手机底栏指示器、
-  播放进度与缩放 ping；非线性类 —— 弹簧平滑的 3D 卡片倾斜、指针视差、
-  指数缓动的数字增长、带回弹的入场与语言胶囊滑动
-- 图标与 OG 图由 `docs/favicon.svg` / `og-image.png` 提供，风格与应用图标一致
-  （光圈 + 火焰，MD3E 动态取色）
+- 简体中文、English、日本語、Deutsch、Русский；可手动切换并记住。
+- 轻量静态 HTML、CSS、JavaScript，不要求远程字体或 CDN；支持明暗、跟随系统、键盘及减少动态效果。
+- 原创标志与插图，下载指向 GitHub 已发布版本；本地可直接打开 `docs/index.html`。
 
 推送 `docs/` 后由 `.github/workflows/pages.yml` 自动发布。首次使用需在
 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。

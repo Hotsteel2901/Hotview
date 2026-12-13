@@ -1,5 +1,6 @@
 package com.hotsteel.hotview.ui
 
+import androidx.compose.ui.res.painterResource
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -35,10 +36,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,7 +85,6 @@ import androidx.compose.ui.res.stringResource
 import com.hotsteel.hotview.R
 import androidx.compose.animation.core.animate
 import androidx.compose.ui.input.pointer.positionChanged
-import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.produceState
@@ -299,7 +295,7 @@ fun ViewerScreen(
             ) {
                 IconButton(onClick = onClose) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        painter = painterResource(R.drawable.ic_field_arrow_back),
                         contentDescription = stringResource(R.string.action_back),
                         tint = Color.White,
                     )
@@ -324,7 +320,7 @@ fun ViewerScreen(
                 }
                 IconButton(onClick = { infoItem = currentItem }) {
                     Icon(
-                        imageVector = Icons.Filled.Info,
+                        painter = painterResource(R.drawable.ic_field_info),
                         contentDescription = stringResource(R.string.action_info),
                         tint = Color.White,
                     )
@@ -427,7 +423,7 @@ fun ViewerScreen(
                             },
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Refresh,
+                                painter = painterResource(R.drawable.ic_field_refresh),
                                 contentDescription = stringResource(R.string.action_loop),
                                 tint = if (looping) {
                                     Color.White
@@ -438,7 +434,7 @@ fun ViewerScreen(
                         }
                         if (!hasAudio) {
                             Icon(
-                                imageVector = Icons.Filled.VolumeOff,
+                                painter = painterResource(R.drawable.ic_field_volume_off),
                                 contentDescription = stringResource(R.string.viewer_no_audio),
                                 tint = Color.White.copy(alpha = 0.45f),
                             )

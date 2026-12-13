@@ -1,6 +1,6 @@
 [package]
 name = "hotview-desktop"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
 description = "Cross-platform image & video viewer powered by a Rust core"
 license = "Apache-2.0"
@@ -11,7 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 hotview-core = { path = "../hotview-core", features = ["ffmpeg", "audio"] }
-anyhow = "1"
 crossbeam-channel = "0.5"
 eframe = { version = "0.36", default-features = false, features = [
     "wgpu",
@@ -25,3 +24,5 @@ log = "0.4"
 rayon = "1.12"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "pollster"] }
 cpal = "0.18"
+
+image = { version = "0.25", default-features = false, features = ["png"] }

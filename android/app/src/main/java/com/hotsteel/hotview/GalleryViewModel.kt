@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 enum class MediaAccess { Unknown, Full, Partial, Denied }
@@ -46,19 +48,42 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _state = MutableStateFlow(GalleryState())
     val state: StateFlow<GalleryState> = _state.asStateFlow()
 
+    private var refreshJob: Job? = null
+
     fun updateAccess(access: MediaAccess) {
-        if (_state.value.access == access && _state.value.items.isNotEmpty()) return
-        _state.update { it.copy(access = access) }
+        val was = _state.value.access
+        if (was == access && access != MediaAccess.Partial && _state.value.items.isNotEmpty()) return
+        refreshJob?.cancel()
+        _state.update {
+            if (access == MediaAccess.Denied) {
+                val isPickedViewer = it.viewerItems.isNotEmpty() &&
+                    it.viewerItems.all { item -> it.pickedItems.any { picked -> picked.uri == item.uri } }
+                it.copy(
+                    access = access, loading = false, items = emptyList(), albums = emptyList(),
+                    screen = if (it.screen is Screen.AlbumDetail ||
+                        (it.screen is Screen.Viewer && !isPickedViewer)) Screen.Albums else it.screen,
+                    viewerItems = if (isPickedViewer) it.viewerItems else emptyList(),
+                )
+            } else if (was == MediaAccess.Full && access == MediaAccess.Partial) {
+                it.copy(access = access, items = emptyList(), albums = emptyList())
+            } else it.copy(access = access)
+        }
         refresh()
     }
 
     fun refresh() {
         val access = _state.value.access
         if (access == MediaAccess.Unknown || access == MediaAccess.Denied) return
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _state.update { it.copy(loading = true) }
-            val items = runCatching { MediaStoreRepository.query(getApplication()) }
-                .getOrDefault(emptyList())
+            val items = try {
+                MediaStoreRepository.query(getApplication())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
             _state.update {
                 it.copy(loading = false, items = items, albums = buildAlbums(items))
             }
@@ -79,7 +104,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _state.update {
             it.copy(
                 screen = Screen.Viewer,
-                viewerOrigin = it.screen,
+                viewerOrigin = if (it.screen == Screen.Viewer) it.viewerOrigin else it.screen,
                 viewerItems = items,
                 viewerIndex = index.coerceIn(0, items.lastIndex),
             )
@@ -104,14 +129,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _state.update { it.copy(screen = Screen.Settings) }
     }
 
-    fun addPicked(uris: List<Uri>) {
+    fun addPicked(uris: List<Uri>, open: Boolean = false, mimeHint: String? = null) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val application = getApplication<Application>()
             val added = uris.mapNotNull { uri ->
-                MediaStoreRepository.itemFromUri(application, uri)
+                try {
+                    MediaStoreRepository.itemFromUri(application, uri, mimeHint)
+                } catch (_: SecurityException) {
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
             }
-            _state.update { it.copy(pickedItems = it.pickedItems + added) }
+            _state.update { it.copy(pickedItems = (it.pickedItems + added).distinctBy { item -> item.uri }) }
+            if (open && added.isNotEmpty()) openViewer(added, 0)
         }
     }
 }

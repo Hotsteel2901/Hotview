@@ -1,6 +1,6 @@
 [package]
 name = "hotview-android"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
 description = "Android JNI bridge and render thread for the Hotview viewer"
 license = "Apache-2.0"

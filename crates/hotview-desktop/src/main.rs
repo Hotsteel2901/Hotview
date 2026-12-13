@@ -20,7 +20,7 @@ fn main() -> eframe::Result {
             .with_title("Hotview")
             .with_app_id("hotview")
             .with_inner_size([1280.0, 840.0])
-            .with_min_inner_size([720.0, 480.0])
+            .with_min_inner_size([560.0, 420.0])
             .with_drag_and_drop(true)
             .with_icon(theme::build_app_icon()),
         ..Default::default()

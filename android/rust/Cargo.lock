@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "hotview-android"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "hotview-core",
  "hotview-render",
@@ -584,10 +584,11 @@ dependencies = [
 
 [[package]]
 name = "hotview-core"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "image",
  "log",
+ "moxcms",
  "ndk-sys",
  "rayon",
  "thiserror 2.0.21",
@@ -595,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "hotview-render"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "hotview-core",

@@ -3,12 +3,12 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use hotview_core::video::ffmpeg::first_frame_scaled;
-use hotview_core::{thumbnail_file, RgbaFrame};
+use hotview_core::{RgbaFrame, thumbnail_file};
 
 /// Longest edge of a generated thumbnail.
 pub const THUMB_SIZE: u32 = 420;
@@ -22,11 +22,11 @@ pub struct ThumbnailLoader {
 
 impl ThumbnailLoader {
     pub fn new(workers: usize) -> Self {
-        let (jobs, job_rx) = unbounded::<(u64, PathBuf)>();
-        let (results_tx, results) = unbounded();
+        let (jobs, job_rx) = bounded::<(u64, PathBuf)>(64);
+        let (results_tx, results) = bounded(8);
         let generation = Arc::new(AtomicU64::new(1));
 
-        for index in 0..workers.max(1) {
+        for index in 0..workers.clamp(1, 3) {
             let job_rx = job_rx.clone();
             let results_tx = results_tx.clone();
             let generation = generation.clone();
@@ -38,9 +38,9 @@ impl ThumbnailLoader {
                             continue;
                         }
                         // A decoder may panic on corrupt input; keep the pool alive.
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                            || load_thumbnail(&path),
-                        ))
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            load_thumbnail(&path)
+                        }))
                         .unwrap_or_else(|_| Err("decoder crashed on this file".to_string()));
                         if job_gen != generation.load(Ordering::Relaxed) {
                             continue;
@@ -69,12 +69,16 @@ impl ThumbnailLoader {
 
     /// Queue a thumbnail if it is not already in flight.
     pub fn request(&mut self, path: &Path) {
-        if self.pending.contains(path) || self.pending.len() > 4096 {
+        if self.pending.contains(path) {
             return;
         }
         let current_gen = self.generation.load(Ordering::Relaxed);
         self.pending.insert(path.to_path_buf());
-        if self.jobs.send((current_gen, path.to_path_buf())).is_err() {
+        if self
+            .jobs
+            .try_send((current_gen, path.to_path_buf()))
+            .is_err()
+        {
             self.pending.remove(path);
         }
     }

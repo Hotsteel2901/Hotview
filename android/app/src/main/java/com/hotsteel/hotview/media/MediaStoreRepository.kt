@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.hotsteel.hotview.R
@@ -19,19 +20,32 @@ object MediaStoreRepository {
     suspend fun query(context: Context): List<MediaItem> =
         withContext(Dispatchers.IO) { queryBlocking(context) }
 
-    suspend fun itemFromUri(context: Context, uri: Uri): MediaItem? =
+    suspend fun itemFromUri(context: Context, uri: Uri, mimeHint: String? = null): MediaItem? =
         withContext(Dispatchers.IO) {
-            val mime = context.contentResolver.getType(uri)
-            val isVideo = mime?.startsWith("video/") == true
+            if (uri.scheme != "content") return@withContext null
+            val resolver = context.contentResolver
+            val mime = resolver.getType(uri) ?: mimeHint
+            if (mime != null && !mime.startsWith("video/") && !mime.startsWith("image/")) {
+                return@withContext null
+            }
+            var name: String? = null
+            var size = 0L
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        name = cursor.stringOrNull(cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME))
+                        size = cursor.longOrNull(cursor.getColumnIndex(OpenableColumns.SIZE)) ?: 0L
+                    }
+                }
             MediaItem(
                 id = uri.toString().hashCode().toLong(),
                 uri = uri,
-                isVideo = isVideo,
+                isVideo = mime?.startsWith("video/") == true,
                 bucketId = PICKED_BUCKET_ID,
                 bucketName = context.getString(R.string.bucket_picked),
-                displayName = uri.lastPathSegment ?: context.getString(R.string.media_unnamed),
+                displayName = name ?: context.getString(R.string.media_unnamed),
                 mimeType = mime,
-                sizeBytes = 0L,
+                sizeBytes = size,
                 dateMillis = System.currentTimeMillis(),
                 width = 0,
                 height = 0,

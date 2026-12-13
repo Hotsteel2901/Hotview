@@ -28,10 +28,10 @@ fun signingValue(property: String, env: String, fallback: String? = null): Strin
 // configuration cache honest.
 val buildVersionCode = project.providers.gradleProperty("versionCode").orNull?.toIntOrNull()
     ?: System.getenv("HOTVIEW_VERSION_CODE")?.toIntOrNull()
-    ?: 1
+    ?: 11000
 val buildVersionName = project.providers.gradleProperty("versionName").orNull
     ?: System.getenv("HOTVIEW_VERSION_NAME")
-    ?: "1.0.0"
+    ?: "1.1.0"
 
 fun SigningConfig.applyKeystore(pathProperty: String, pathEnv: String) {
     val path = signingValue(pathProperty, pathEnv) ?: return

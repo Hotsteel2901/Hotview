@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620">
+<defs>
+ <linearGradient id="sky" x2=".85" y2=".9"><stop stop-color="#312359"/><stop offset="1" stop-color="#815897"/></linearGradient>
+ <linearGradient id="low" x2="0" y2="1"><stop stop-color="#e9a48b"/><stop offset="1" stop-color="#773855"/></linearGradient>
+ <clipPath id="crop"><rect width="800" height="620" rx="93"/></clipPath>
+ <pattern id="dust" width="4" height="4" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".43" fill="#e9daf1" opacity=".42"/></pattern>
+</defs>
+<g clip-path="url(#crop)">
+ <path fill="url(#sky)" d="M0 0h800v620H0z"/>
+ <circle cx="521" cy="220" r="134" fill="#f6d98e"/>
+ <circle cx="521" cy="220" r="166" fill="none" stroke="#f6d98e" opacity=".45"/>
+ <circle cx="521" cy="220" r="197" fill="none" stroke="#f6d98e" opacity=".23"/>
+ <path fill="#8f6b9d" d="m0 438 185-190 132 106 87-75 170 126 132-124 94 57v282H0Z"/>
+ <path fill="#574164" d="m0 403 154-70 111 77 174-54 142 86 219-93v271H0Z"/>
+ <path fill="url(#low)" d="M0 511q161-87 330-43t470-13v165H0Z"/>
+ <path fill="#311e4b" d="M0 553q204 17 328-38t472 0v105H0Z"/>
+ <path fill="url(#dust)" d="M0 0h800v620H0z"/>
+ <path d="M88 148V80h68m488 0h68v68m0 324v68h-68m-488 0H88v-68" stroke="#f5e7ff" opacity=".9" fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+</g></svg>

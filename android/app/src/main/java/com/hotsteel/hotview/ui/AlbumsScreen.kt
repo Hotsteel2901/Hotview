@@ -1,5 +1,6 @@
 package com.hotsteel.hotview.ui
 
+import androidx.compose.ui.res.painterResource
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -26,13 +28,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -78,7 +74,7 @@ fun AlbumsTab(
     onGrantAccess: () -> Unit,
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(minSize = 156.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = BottomBarSpace),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -92,21 +88,21 @@ fun AlbumsTab(
                     Row {
                         IconButton(onClick = onOpenSettings) {
                             Icon(
-                                imageVector = Icons.Filled.Settings,
+                                painter = painterResource(R.drawable.ic_field_settings),
                                 contentDescription = stringResource(R.string.action_settings),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         IconButton(onClick = onOpenAbout) {
                             Icon(
-                                imageVector = Icons.Filled.Info,
+                                painter = painterResource(R.drawable.ic_field_info),
                                 contentDescription = stringResource(R.string.about_title),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         IconButton(onClick = onCycleTheme) {
                             Icon(
-                                imageVector = Icons.Filled.DarkMode,
+                                painter = painterResource(R.drawable.ic_field_dark_mode),
                                 contentDescription = themeMode.label,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
@@ -118,7 +114,15 @@ fun AlbumsTab(
 
         item(span = { GridItemSpan(maxLineSpan) }, key = "hero") {
             RevealOnAppear(index = 0, revealKey = "hero") {
-                HeroCard(state = state, onClick = onOpenAll)
+                HeroCard(state = state, onClick = if (state.items.isEmpty()) onPickPhotos else onOpenAll)
+            }
+        }
+
+        if (state.access == MediaAccess.Full) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "picker") {
+                FilledTonalButton(onClick = onPickPhotos, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.tabs_picked))
+                }
             }
         }
 
@@ -134,12 +138,11 @@ fun AlbumsTab(
             }
         }
 
-        items(
+        itemsIndexed(
             items = state.albums,
-            key = { it.id },
-            contentType = { "album" },
-        ) { album ->
-            val index = state.albums.indexOf(album).coerceAtLeast(0)
+            key = { _, album -> album.id },
+            contentType = { _, _ -> "album" },
+        ) { index, album ->
             RevealOnAppear(index = index + 2, revealKey = "album:${album.id}") {
                 AlbumCard(album = album, onClick = { onOpenAlbum(album) })
             }
@@ -234,7 +237,7 @@ private fun EmptyPicked(onPick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Filled.Bookmark,
+                painter = painterResource(R.drawable.ic_field_bookmark),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(46.dp),
@@ -256,7 +259,7 @@ private fun EmptyPicked(onPick: () -> Unit) {
         Spacer(Modifier.height(22.dp))
         Button(onClick = onPick) {
             Icon(
-                imageVector = Icons.Filled.PhotoLibrary,
+                painter = painterResource(R.drawable.ic_field_photo_library),
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
@@ -283,13 +286,27 @@ private fun HeroCard(state: GalleryState, onClick: () -> Unit) {
         Box(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = 164.dp, max = 350.dp)
                 .aspectRatio(16f / 8.5f),
         ) {
-            MediaThumb(
-                item = cover,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
+            if (cover != null) {
+                MediaThumb(item = cover, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.linearGradient(listOf(
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.tertiaryContainer,
+                        )),
+                    ),
+                )
+                Icon(
+                    painter = painterResource(R.drawable.ic_field_image),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(22.dp).size(55.dp),
+                )
+            }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -308,14 +325,14 @@ private fun HeroCard(state: GalleryState, onClick: () -> Unit) {
                     .padding(18.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.hero_all_photos),
+                    text = stringResource(if (cover == null) R.string.action_open_picker else R.string.hero_all_photos),
                     color = Color.White,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = if (cover != null) stringResource(R.string.hero_items_count, state.items.size)
-                    else stringResource(R.string.hero_grant_hint),
+                    else stringResource(R.string.picked_empty_message),
                     color = Color.White.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.bodyMedium,
                 )

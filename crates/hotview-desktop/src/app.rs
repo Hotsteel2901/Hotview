@@ -28,8 +28,7 @@ use crate::theme::{
 use crate::thumbs::ThumbnailLoader;
 
 const MAX_VISIBLE_ITEMS: usize = 5000;
-const MAX_CACHED_TEXTURES: usize = 1500;
-const EVICT_BATCH: usize = 128;
+const THUMB_TEXTURE_BUDGET: usize = 96 * 1024 * 1024;
 const SPEEDS: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
 /// Crossfade duration when switching between items in the viewer.
 const CROSSFADE_SECS: f32 = 0.22;
@@ -188,6 +187,40 @@ impl Viewer {
     }
 }
 
+type ImageJob = (PathBuf, SyncSender<Result<DecodedImage, String>>, Receiver<()>);
+
+struct ViewerDecodeQueue {
+    send: crossbeam_channel::Sender<ImageJob>,
+    pending: crossbeam_channel::Receiver<ImageJob>,
+}
+
+impl ViewerDecodeQueue {
+    fn new() -> Self {
+        let (send, pending) = crossbeam_channel::bounded::<ImageJob>(1);
+        for worker in 0..2 {
+            let queue = pending.clone();
+            std::thread::Builder::new()
+                .name(format!("hotview-image-{worker}"))
+                .spawn(move || {
+                    while let Ok((path, output, cancel)) = queue.recv() {
+                        if !image_decode_cancelled(&cancel) {
+                            load_image_worker(path, output, cancel);
+                        }
+                    }
+                })
+                .expect("create image decode worker");
+        }
+        Self { send, pending }
+    }
+
+    fn submit(&self, job: ImageJob) {
+        // There can be only one producer (the UI thread). Drop obsolete
+        // queued work and leave the two workers to finish their current call.
+        let _ = self.pending.try_recv();
+        let _ = self.send.try_send(job);
+    }
+}
+
 fn load_image_worker(
     path: PathBuf,
     tx: SyncSender<Result<DecodedImage, String>>,
@@ -231,8 +264,11 @@ fn load_image_worker(
             }
         }
 
+        if image_decode_cancelled(&cancel) { return Ok(()); }
         let original_dims = probe_image_dimensions(&path);
+        if image_decode_cancelled(&cancel) { return Ok(()); }
         let frame = decode_file_scaled(&path, 8192).map_err(|err| err.to_string())?;
+        if image_decode_cancelled(&cancel) { return Ok(()); }
         let _ = tx.send(Ok(DecodedImage {
             frame,
             original_dims,
@@ -277,6 +313,8 @@ pub struct HotviewApp {
     screen: Screen,
     viewer: Viewer,
     thumbs: ThumbnailLoader,
+    image_decode: ViewerDecodeQueue,
+    texture_bytes: usize,
     /// Thumbnail textures with the time they were uploaded (for the fade-in).
     textures: HashMap<PathBuf, (TextureHandle, Instant)>,
     texture_order: VecDeque<PathBuf>,
@@ -315,6 +353,8 @@ impl HotviewApp {
             screen: Screen::Gallery,
             viewer: Viewer::new(looping),
             thumbs: ThumbnailLoader::new(workers),
+            image_decode: ViewerDecodeQueue::new(),
+            texture_bytes: 0,
             textures: HashMap::new(),
             texture_order: VecDeque::new(),
             failures: HashMap::new(),
@@ -490,6 +530,7 @@ impl HotviewApp {
 
         self.thumbs.clear();
         self.textures.clear();
+        self.texture_bytes = 0;
         self.texture_order.clear();
         self.failures.clear();
         self.search_query.clear();
@@ -665,12 +706,7 @@ impl HotviewApp {
                 let path = item.path.clone();
                 let (tx, rx) = std::sync::mpsc::sync_channel(2);
                 let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
-                std::thread::Builder::new()
-                    .name("hotview-image".into())
-                    .spawn(move || {
-                        load_image_worker(path, tx, cancel_rx);
-                    })
-                    .ok();
+                self.image_decode.submit((path, tx, cancel_rx));
                 self.viewer.image_rx = Some(rx);
                 self.viewer.image_animation_cancel = Some(cancel_tx);
             }
@@ -818,13 +854,17 @@ impl HotviewApp {
         for (path, result) in self.thumbs.poll() {
             match result {
                 Ok(frame) => {
-                    if self.textures.len() >= MAX_CACHED_TEXTURES {
-                        for _ in 0..EVICT_BATCH {
-                            if let Some(oldest) = self.texture_order.pop_front() {
-                                self.textures.remove(&oldest);
-                            } else {
-                                break;
-                            }
+                    let bytes = frame.data.len();
+                    if let Some((old, _)) = self.textures.remove(&path) {
+                        let [w, h] = old.size();
+                        self.texture_bytes -= w * h * 4;
+                        self.texture_order.retain(|p| p != &path);
+                    }
+                    while self.texture_bytes + bytes > THUMB_TEXTURE_BUDGET {
+                        let Some(oldest) = self.texture_order.pop_front() else { break; };
+                        if let Some((texture, _)) = self.textures.remove(&oldest) {
+                            let [w, h] = texture.size();
+                            self.texture_bytes -= w * h * 4;
                         }
                     }
                     let image = ColorImage::from_rgba_unmultiplied(
@@ -836,9 +876,8 @@ impl HotviewApp {
                         image,
                         TextureOptions::LINEAR,
                     );
-                    if !self.textures.contains_key(&path) {
-                        self.texture_order.push_back(path.clone());
-                    }
+                    self.texture_order.push_back(path.clone());
+                    self.texture_bytes += bytes;
                     self.textures.insert(path, (texture, Instant::now()));
                 }
                 Err(err) => {
@@ -999,251 +1038,24 @@ impl HotviewApp {
                     }
                     ui.separator();
                 } else {
-                    ui.colored_label(ACCENT_AMBER, RichText::new("●").size(15.0));
+                    crate::theme::brand_mark(ui, 25.0);
                     ui.label(RichText::new("Hotview").strong().size(15.0));
                     ui.separator();
                 }
 
                 if ui
-                    .button(format!("📄 {}", tr.open_files))
+                    .button(tr.open_files)
                     .on_hover_text("Ctrl+O")
                     .clicked()
                 {
                     self.pick_files_dialog();
                 }
                 if ui
-                    .button(format!("📁 {}", tr.open_folder))
+                    .button(tr.open_folder)
                     .on_hover_text("Ctrl+Shift+O")
                     .clicked()
                 {
                     self.pick_folder_dialog();
-                }
-
-                let in_viewer = self.screen == Screen::Viewer;
-                if in_viewer {
-                    ui.separator();
-                    let has_items = self.visible_len() > 1;
-                    if ui
-                        .add_enabled(has_items, egui::Button::new(format!("◀ {}", tr.prev)))
-                        .on_hover_text("←")
-                        .clicked()
-                    {
-                        self.step(-1);
-                    }
-                    if !self.visible_indices.is_empty() {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} / {}",
-                                self.viewer.index + 1,
-                                self.visible_len()
-                            ))
-                            .strong(),
-                        );
-                    }
-                    if ui
-                        .add_enabled(has_items, egui::Button::new(format!("{} ▶", tr.next)))
-                        .on_hover_text("→")
-                        .clicked()
-                    {
-                        self.step(1);
-                    }
-
-                    ui.separator();
-                    if ui
-                        .selectable_label(self.viewer.zoom_mode == ZoomMode::Contain, tr.fit)
-                        .on_hover_text("F / 0")
-                        .clicked()
-                    {
-                        self.viewer.zoom_mode = ZoomMode::Contain;
-                        self.viewer.pan_target = Vec2::ZERO;
-                    }
-                    if ui
-                        .selectable_label(self.viewer.zoom_mode == ZoomMode::Cover, tr.fill)
-                        .clicked()
-                    {
-                        self.viewer.zoom_mode = ZoomMode::Cover;
-                        self.viewer.pan_target = Vec2::ZERO;
-                    }
-                    if ui
-                        .selectable_label(
-                            self.viewer.zoom_mode == ZoomMode::Custom
-                                && (self.viewer.zoom_target - 1.0).abs() < 0.01,
-                            tr.actual_size,
-                        )
-                        .on_hover_text("1")
-                        .clicked()
-                    {
-                        self.viewer.zoom_mode = ZoomMode::Custom;
-                        self.viewer.zoom_target = 1.0;
-                        self.viewer.pan_target = Vec2::ZERO;
-                    }
-                    if ui.button("−").on_hover_text("Zoom out (-)").clicked() {
-                        self.viewer.zoom_mode = ZoomMode::Custom;
-                        self.viewer.zoom_target =
-                            (self.viewer.zoom_target / 1.25).clamp(0.02, 40.0);
-                    }
-                    if ui.button("+").on_hover_text("Zoom in (+)").clicked() {
-                        self.viewer.zoom_mode = ZoomMode::Custom;
-                        self.viewer.zoom_target =
-                            (self.viewer.zoom_target * 1.25).clamp(0.02, 40.0);
-                    }
-
-                    ui.separator();
-                    if ui
-                        .button("⟲")
-                        .on_hover_text(format!("{} (Shift+R)", tr.rotate_ccw))
-                        .clicked()
-                    {
-                        self.rotate_viewer(false);
-                    }
-                    if ui
-                        .button("⟳")
-                        .on_hover_text(format!("{} (R)", tr.rotate_cw))
-                        .clicked()
-                    {
-                        self.rotate_viewer(true);
-                    }
-                    if ui
-                        .button("⇄")
-                        .on_hover_text(format!("{} (H)", tr.flip_h))
-                        .clicked()
-                    {
-                        self.flip_viewer(true);
-                    }
-                    if ui
-                        .button("⇅")
-                        .on_hover_text(format!("{} (V)", tr.flip_v))
-                        .clicked()
-                    {
-                        self.flip_viewer(false);
-                    }
-
-                    let bg_tip = match self.settings.viewer_bg {
-                        ViewerBg::Dark => tr.bg_dark,
-                        ViewerBg::Checkerboard => tr.bg_checker,
-                        ViewerBg::Light => tr.bg_light,
-                    };
-                    if ui
-                        .button("▦")
-                        .on_hover_text(format!("{bg_tip} (B)"))
-                        .clicked()
-                    {
-                        self.settings.viewer_bg = self.settings.viewer_bg.next();
-                        self.settings.save();
-                    }
-
-                    ui.separator();
-                    let slideshow = self.slideshow.is_some();
-                    if ui
-                        .selectable_label(slideshow, format!("▶ {}", tr.slideshow))
-                        .on_hover_text("S")
-                        .clicked()
-                    {
-                        self.slideshow = if slideshow {
-                            None
-                        } else {
-                            Some(Instant::now())
-                        };
-                    }
-                    if ui
-                        .selectable_label(self.settings.show_filmstrip, tr.filmstrip)
-                        .on_hover_text("T")
-                        .clicked()
-                    {
-                        self.settings.show_filmstrip = !self.settings.show_filmstrip;
-                        self.settings.save();
-                    }
-                    if ui
-                        .selectable_label(self.settings.show_info, format!("ℹ {}", tr.info))
-                        .on_hover_text("I")
-                        .clicked()
-                    {
-                        self.settings.show_info = !self.settings.show_info;
-                        self.settings.save();
-                    }
-                } else if !self.all_items.is_empty() {
-                    // Gallery filter, search & sort controls
-                    ui.separator();
-                    let total_count = self.all_items.len();
-                    let photo_count = self
-                        .all_items
-                        .iter()
-                        .filter(|i| i.kind == MediaKind::Image)
-                        .count();
-                    let video_count = total_count.saturating_sub(photo_count);
-
-                    if ui
-                        .selectable_label(
-                            self.filter == MediaFilter::All,
-                            format!("{} ({total_count})", tr.filter_all),
-                        )
-                        .clicked()
-                    {
-                        self.filter = MediaFilter::All;
-                        self.rebuild_visible_items(None);
-                    }
-                    if ui
-                        .selectable_label(
-                            self.filter == MediaFilter::Photos,
-                            format!("{} ({photo_count})", tr.filter_photos),
-                        )
-                        .clicked()
-                    {
-                        self.filter = MediaFilter::Photos;
-                        self.rebuild_visible_items(None);
-                    }
-                    if ui
-                        .selectable_label(
-                            self.filter == MediaFilter::Videos,
-                            format!("{} ({video_count})", tr.filter_videos),
-                        )
-                        .clicked()
-                    {
-                        self.filter = MediaFilter::Videos;
-                        self.rebuild_visible_items(None);
-                    }
-
-                    ui.separator();
-                    let lang = self.lang();
-                    for mode in SortBy::ALL {
-                        let active = self.settings.sort_by == mode;
-                        let arrow = if active {
-                            if self.settings.sort_asc { " ↑" } else { " ↓" }
-                        } else {
-                            ""
-                        };
-                        if ui
-                            .selectable_label(active, format!("{}{arrow}", mode.label(lang)))
-                            .clicked()
-                        {
-                            if active {
-                                self.settings.sort_asc = !self.settings.sort_asc;
-                            } else {
-                                self.settings.sort_by = mode;
-                                self.settings.sort_asc = true;
-                            }
-                            self.settings.save();
-                            self.rebuild_visible_items(None);
-                        }
-                    }
-
-                    ui.separator();
-                    let search_resp = ui.add(
-                        TextEdit::singleline(&mut self.search_query)
-                            .hint_text(format!("🔍 {}", tr.search_hint))
-                            .desired_width(150.0),
-                    );
-                    if self.focus_search {
-                        search_resp.request_focus();
-                        self.focus_search = false;
-                    }
-                    if search_resp.changed() {
-                        self.rebuild_visible_items(None);
-                    }
-                    if !self.search_query.is_empty() && ui.button("×").clicked() {
-                        self.search_query.clear();
-                        self.rebuild_visible_items(None);
-                    }
                 }
 
                 // Right-aligned global buttons + toast
@@ -1350,6 +1162,236 @@ impl HotviewApp {
                     }
                 });
             });
+            if self.screen == Screen::Viewer || !self.all_items.is_empty() {
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                let in_viewer = self.screen == Screen::Viewer;
+                if in_viewer {
+                    let has_items = self.visible_len() > 1;
+                    if ui
+                        .add_enabled(has_items, egui::Button::new(format!("◀ {}", tr.prev)))
+                        .on_hover_text("←")
+                        .clicked()
+                    {
+                        self.step(-1);
+                    }
+                    if !self.visible_indices.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} / {}",
+                                self.viewer.index + 1,
+                                self.visible_len()
+                            ))
+                            .strong(),
+                        );
+                    }
+                    if ui
+                        .add_enabled(has_items, egui::Button::new(format!("{} ▶", tr.next)))
+                        .on_hover_text("→")
+                        .clicked()
+                    {
+                        self.step(1);
+                    }
+
+                    ui.separator();
+                    if ui
+                        .selectable_label(self.viewer.zoom_mode == ZoomMode::Contain, tr.fit)
+                        .on_hover_text("F / 0")
+                        .clicked()
+                    {
+                        self.viewer.zoom_mode = ZoomMode::Contain;
+                        self.viewer.pan_target = Vec2::ZERO;
+                    }
+                    if ui
+                        .selectable_label(self.viewer.zoom_mode == ZoomMode::Cover, tr.fill)
+                        .clicked()
+                    {
+                        self.viewer.zoom_mode = ZoomMode::Cover;
+                        self.viewer.pan_target = Vec2::ZERO;
+                    }
+                    if ui
+                        .selectable_label(
+                            self.viewer.zoom_mode == ZoomMode::Custom
+                                && (self.viewer.zoom_target - 1.0).abs() < 0.01,
+                            tr.actual_size,
+                        )
+                        .on_hover_text("1")
+                        .clicked()
+                    {
+                        self.viewer.zoom_mode = ZoomMode::Custom;
+                        self.viewer.zoom_target = 1.0;
+                        self.viewer.pan_target = Vec2::ZERO;
+                    }
+                    if ui.button("−").on_hover_text("−").clicked() {
+                        self.viewer.zoom_mode = ZoomMode::Custom;
+                        self.viewer.zoom_target =
+                            (self.viewer.zoom_target / 1.25).clamp(0.02, 40.0);
+                    }
+                    if ui.button("+").on_hover_text("+").clicked() {
+                        self.viewer.zoom_mode = ZoomMode::Custom;
+                        self.viewer.zoom_target =
+                            (self.viewer.zoom_target * 1.25).clamp(0.02, 40.0);
+                    }
+
+                    ui.separator();
+                    if ui
+                        .button("⟲")
+                        .on_hover_text(format!("{} (Shift+R)", tr.rotate_ccw))
+                        .clicked()
+                    {
+                        self.rotate_viewer(false);
+                    }
+                    if ui
+                        .button("⟳")
+                        .on_hover_text(format!("{} (R)", tr.rotate_cw))
+                        .clicked()
+                    {
+                        self.rotate_viewer(true);
+                    }
+                    if ui
+                        .button("⇄")
+                        .on_hover_text(format!("{} (H)", tr.flip_h))
+                        .clicked()
+                    {
+                        self.flip_viewer(true);
+                    }
+                    if ui
+                        .button("⇅")
+                        .on_hover_text(format!("{} (V)", tr.flip_v))
+                        .clicked()
+                    {
+                        self.flip_viewer(false);
+                    }
+
+                    let bg_tip = match self.settings.viewer_bg {
+                        ViewerBg::Dark => tr.bg_dark,
+                        ViewerBg::Checkerboard => tr.bg_checker,
+                        ViewerBg::Light => tr.bg_light,
+                    };
+                    if ui
+                        .button("▦")
+                        .on_hover_text(format!("{bg_tip} (B)"))
+                        .clicked()
+                    {
+                        self.settings.viewer_bg = self.settings.viewer_bg.next();
+                        self.settings.save();
+                    }
+
+                    ui.separator();
+                    let slideshow = self.slideshow.is_some();
+                    if ui
+                        .selectable_label(slideshow, format!("▶ {}", tr.slideshow))
+                        .on_hover_text("S")
+                        .clicked()
+                    {
+                        self.slideshow = if slideshow {
+                            None
+                        } else {
+                            Some(Instant::now())
+                        };
+                    }
+                    if ui
+                        .selectable_label(self.settings.show_filmstrip, tr.filmstrip)
+                        .on_hover_text("T")
+                        .clicked()
+                    {
+                        self.settings.show_filmstrip = !self.settings.show_filmstrip;
+                        self.settings.save();
+                    }
+                    if ui
+                        .selectable_label(self.settings.show_info, format!("ℹ {}", tr.info))
+                        .on_hover_text("I")
+                        .clicked()
+                    {
+                        self.settings.show_info = !self.settings.show_info;
+                        self.settings.save();
+                    }
+                } else if !self.all_items.is_empty() {
+                    // Gallery filter, search & sort controls
+                    let total_count = self.all_items.len();
+                    let photo_count = self
+                        .all_items
+                        .iter()
+                        .filter(|i| i.kind == MediaKind::Image)
+                        .count();
+                    let video_count = total_count.saturating_sub(photo_count);
+
+                    if ui
+                        .selectable_label(
+                            self.filter == MediaFilter::All,
+                            format!("{} ({total_count})", tr.filter_all),
+                        )
+                        .clicked()
+                    {
+                        self.filter = MediaFilter::All;
+                        self.rebuild_visible_items(None);
+                    }
+                    if ui
+                        .selectable_label(
+                            self.filter == MediaFilter::Photos,
+                            format!("{} ({photo_count})", tr.filter_photos),
+                        )
+                        .clicked()
+                    {
+                        self.filter = MediaFilter::Photos;
+                        self.rebuild_visible_items(None);
+                    }
+                    if ui
+                        .selectable_label(
+                            self.filter == MediaFilter::Videos,
+                            format!("{} ({video_count})", tr.filter_videos),
+                        )
+                        .clicked()
+                    {
+                        self.filter = MediaFilter::Videos;
+                        self.rebuild_visible_items(None);
+                    }
+
+                    ui.separator();
+                    let lang = self.lang();
+                    for mode in SortBy::ALL {
+                        let active = self.settings.sort_by == mode;
+                        let arrow = if active {
+                            if self.settings.sort_asc { " ↑" } else { " ↓" }
+                        } else {
+                            ""
+                        };
+                        if ui
+                            .selectable_label(active, format!("{}{arrow}", mode.label(lang)))
+                            .clicked()
+                        {
+                            if active {
+                                self.settings.sort_asc = !self.settings.sort_asc;
+                            } else {
+                                self.settings.sort_by = mode;
+                                self.settings.sort_asc = true;
+                            }
+                            self.settings.save();
+                            self.rebuild_visible_items(None);
+                        }
+                    }
+
+                    ui.separator();
+                    let search_resp = ui.add(
+                        TextEdit::singleline(&mut self.search_query)
+                            .hint_text(format!("🔍 {}", tr.search_hint))
+                            .desired_width(150.0),
+                    );
+                    if self.focus_search {
+                        search_resp.request_focus();
+                        self.focus_search = false;
+                    }
+                    if search_resp.changed() {
+                        self.rebuild_visible_items(None);
+                    }
+                    if !self.search_query.is_empty() && ui.button("×").clicked() {
+                        self.search_query.clear();
+                        self.rebuild_visible_items(None);
+                    }
+                }
+
+                });
+            }
             ui.add_space(4.0);
         });
     }
@@ -1600,29 +1642,52 @@ impl HotviewApp {
                 (self.settings.grid_size + ctrl_scroll * 0.25).clamp(104.0, 280.0);
         }
 
-        let cell = self.settings.grid_size;
-        let visible = self.visible_indices.clone();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
+        let tr = self.tr();
+        let folder = self.folder.as_ref().map(|p| {
+            p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+        }).unwrap_or_else(|| tr.back_to_gallery.to_owned());
+        let full_path = self.folder.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(Margin::symmetric(22, 14))
+            .corner_radius(CornerRadius::same(20))
             .show(ui, |ui| {
-                ui.add_space(8.0);
-                let avail_w = (ui.available_width() - 16.0).max(cell);
-                let columns = ((avail_w + 10.0) / (cell + 10.0)).floor().max(2.0) as usize;
-                self.gallery_columns = columns;
-
-                for (row_idx, chunk) in visible.chunks(columns).enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(8.0);
-                        for (col_idx, &raw_idx) in chunk.iter().enumerate() {
-                            let vis_idx = row_idx * columns + col_idx;
-                            if let Some(item) = self.all_items.get(raw_idx).cloned() {
-                                self.thumbnail_cell(ui, &item, vis_idx, cell);
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(folder).size(27.0).strong()).on_hover_text(full_path);
+                    ui.weak(format!("{} / {}", self.visible_len(), self.all_items.len()));
+                });
             });
+        ui.add_space(12.0);
+
+        let cell = self.settings.grid_size;
+        let spacing = 10.0;
+        let columns = (((ui.available_width() - 16.0 + spacing) / (cell + spacing))
+            .floor() as usize).max(1);
+        self.gallery_columns = columns;
+
+        let rows = self.visible_indices.len().div_ceil(columns);
+        ui.spacing_mut().item_spacing = Vec2::splat(spacing);
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if std::mem::take(&mut self.scroll_selected_to_view) {
+            let y = (self.selected_gallery_index / columns) as f32 * (cell + spacing);
+            scroll = scroll.vertical_scroll_offset((y - (ui.available_height() - cell) * 0.5).max(0.0));
+        }
+        scroll.show_rows(ui, cell, rows, |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let first = row * columns;
+                    let end = (first + columns).min(self.visible_indices.len());
+                    for index in first..end {
+                        let raw_index = self.visible_indices[index];
+                        if let Some(item) = self.all_items.get(raw_index).cloned() {
+                            self.thumbnail_cell(ui, &item, index, cell);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     fn empty_welcome_ui(&mut self, ui: &mut egui::Ui) {
@@ -1636,14 +1701,14 @@ impl HotviewApp {
             ui.add_space((avail_h * 0.18).max(24.0));
 
             egui::Frame::window(ui.style())
-                .inner_margin(Margin::symmetric(36, 28))
-                .corner_radius(CornerRadius::same(18))
+                .inner_margin(Margin::symmetric(36, 34))
+                .corner_radius(CornerRadius::same(32))
                 .show(ui, |ui| {
                     ui.set_max_width(480.0);
                     ui.vertical_centered(|ui| {
-                        ui.colored_label(ACCENT_AMBER, RichText::new("◉").size(40.0));
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("Hotview").size(24.0).strong());
+                        crate::theme::brand_mark(ui, 58.0);
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("Hotview").size(42.0).strong());
                         ui.add_space(4.0);
                         ui.label(RichText::new(tr.empty_title).size(16.0));
                         ui.add_space(2.0);
@@ -1657,7 +1722,7 @@ impl HotviewApp {
                                 .add_sized(
                                     [124.0, 34.0],
                                     egui::Button::new(
-                                        RichText::new(format!("📁 {}", tr.open_folder)).strong(),
+                                        RichText::new(tr.open_folder).strong(),
                                     ),
                                 )
                                 .clicked()
@@ -1667,7 +1732,7 @@ impl HotviewApp {
                             if ui
                                 .add_sized(
                                     [124.0, 34.0],
-                                    egui::Button::new(format!("📄 {}", tr.open_files)),
+                                    egui::Button::new(tr.open_files),
                                 )
                                 .clicked()
                             {
@@ -1720,23 +1785,13 @@ impl HotviewApp {
     fn thumbnail_cell(&mut self, ui: &mut egui::Ui, item: &Item, vis_idx: usize, size: f32) {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
 
-        // Keyboard navigation: glide the selection into the viewport.
-        if self.scroll_selected_to_view && self.selected_gallery_index == vis_idx {
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-            self.scroll_selected_to_view = false;
-        }
-
-        // Viewport culling: only decode & paint thumbnails that are visible or near the viewport.
-        let near_viewport = ui.clip_rect().expand(380.0).intersects(rect);
-        if !near_viewport {
-            return;
-        }
-
         // Smooth hover "lift": the card grows a hair and brightens as the
         // pointer moves over it.
-        let hover_t = ui
-            .ctx()
-            .animate_bool_responsive(Id::new(("thumb-hover", item.path.clone())), response.hovered());
+        let hover_t = if self.settings.reduce_motion {
+            0.0
+        } else {
+            ui.ctx().animate_bool_responsive(Id::new(("thumb-hover", item.path.clone())), response.hovered())
+        };
         let paint_rect = rect.expand(hover_t * 2.0);
 
         let painter = ui.painter().with_clip_rect(ui.clip_rect());
@@ -1750,7 +1805,8 @@ impl HotviewApp {
 
         if let Some((texture, born)) = self.textures.get(&item.path) {
             // Fade freshly decoded thumbnails in instead of popping.
-            let fade = (born.elapsed().as_secs_f32() / 0.25).clamp(0.0, 1.0);
+            let fade = if self.settings.reduce_motion { 1.0 }
+                else { (born.elapsed().as_secs_f32() / 0.25).clamp(0.0, 1.0) };
             if fade < 1.0 {
                 ui.ctx().request_repaint();
             }
@@ -1791,7 +1847,7 @@ impl HotviewApp {
         }
 
         let selected = self.selected_gallery_index == vis_idx;
-        let caption_a = if selected { 1.0 } else { hover_t };
+        let caption_a = if selected || (self.settings.reduce_motion && response.hovered()) { 1.0 } else { hover_t };
         if caption_a > 0.01 {
             // Subtle bottom caption bar on hover/selection
             let cap_h = 24.0;
@@ -1938,7 +1994,7 @@ impl HotviewApp {
 
         // Smoothly glide zoom/pan towards their targets for a fluid feel.
         if has_valid_size {
-            if self.viewer.zoom_snap {
+            if self.viewer.zoom_snap || self.settings.reduce_motion {
                 self.viewer.zoom = self.viewer.zoom_target;
                 self.viewer.pan = self.viewer.pan_target;
                 self.viewer.zoom_snap = false;
@@ -1969,6 +2025,10 @@ impl HotviewApp {
 
         // Crossfade progress: the previous picture holds the screen until the
         // next one is decoded, then dissolves into it.
+        if self.settings.reduce_motion {
+            self.viewer.fade_prev = None;
+            self.viewer.fade_started = None;
+        }
         if texture_id.is_some() && self.viewer.fade_prev.is_some() && self.viewer.fade_started.is_none()
         {
             self.viewer.fade_started = Some(Instant::now());
@@ -2174,11 +2234,14 @@ impl HotviewApp {
         let end = (self.viewer.index + window_radius + 1).min(count);
         let mut clicked_index: Option<usize> = None;
 
-        egui::Panel::bottom(Id::new("hotview-filmstrip")).show(ui, |ui| {
+        egui::Panel::bottom(Id::new("hotview-filmstrip"))
+            .exact_size(thumb_size + 19.0)
+            .show(ui, |ui| {
             let strip_rect = ui.max_rect();
             ui.add_space(4.0);
             egui::ScrollArea::horizontal()
-                .auto_shrink([false, false])
+                .auto_shrink([false, true])
+                .max_height(thumb_size + 4.0)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
@@ -2425,6 +2488,9 @@ impl HotviewApp {
 
                     ui.add_space(8.0);
                     ui.separator();
+                    if ui.checkbox(&mut self.settings.reduce_motion, tr.reduce_motion).changed() {
+                        self.settings.save();
+                    }
                     if ui
                         .checkbox(&mut self.settings.auto_play, tr.auto_play_label)
                         .changed()
@@ -2779,7 +2845,12 @@ impl eframe::App for HotviewApp {
         self.toolbar(ui);
         self.status_bar(ui);
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+            .frame(match self.screen {
+                Screen::Gallery => egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(Margin::same(12)),
+                Screen::Viewer => egui::Frame::NONE,
+            })
             .show(ui, |ui| match self.screen {
                 Screen::Gallery => self.gallery_ui(ui),
                 Screen::Viewer => self.viewer_ui(ui),

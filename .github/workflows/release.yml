@@ -1,8 +1,8 @@
 name: Release
 
 # One-click release: builds installable desktop packages + the Android APK,
-# then publishes a GitHub Release whose tag is `10000 + commit count` and
-# whose title is `v1.{commits/100}.{commits%100}`.
+# then publishes a GitHub Release. Numeric tags retain the legacy scheme;
+# titles and installer names use the declared project SemVer.
 on:
   workflow_dispatch:
     inputs:
@@ -53,10 +53,8 @@ jobs:
         run: |
           COMMITS=$(git rev-list --count HEAD)
           TAG=$((10000 + COMMITS))
-          MINOR=$((COMMITS / 100))
-          PATCH=$((COMMITS % 100))
-          TITLE="v1.${MINOR}.${PATCH}"
-          VERSION="${TITLE#v}"
+          VERSION=$(sh packaging/version.sh)
+          TITLE="v$VERSION"
           {
             echo "commits=$COMMITS"
             echo "tag=$TAG"

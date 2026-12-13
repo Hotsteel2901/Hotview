@@ -5,7 +5,7 @@
 //! reads the pixels back, proving the pipelines actually draw.
 
 use hotview_core::{
-    ChromaLayout, ColorMatrix, ColorRange, MediaFrame, Plane, PlanarFrame, RgbaFrame, YuvInfo,
+    ChromaLayout, ColorMatrix, ColorRange, MediaFrame, PlanarFrame, Plane, RgbaFrame, YuvInfo,
 };
 use hotview_render::{GpuContext, MediaRenderer};
 
@@ -21,6 +21,10 @@ fn context() -> Option<std::sync::Arc<GpuContext>> {
     match GpuContext::new() {
         Ok(context) => Some(context),
         Err(err) => {
+            assert!(
+                std::env::var_os("HOTVIEW_REQUIRE_GPU").is_none(),
+                "GPU test adapter required: {err}"
+            );
             eprintln!("skipping headless render test: no GPU adapter ({err})");
             None
         }
@@ -28,6 +32,14 @@ fn context() -> Option<std::sync::Arc<GpuContext>> {
 }
 
 fn render_and_read(ctx: &GpuContext, frame: &MediaFrame, transform: [f32; 4]) -> Vec<u8> {
+    render_sequence_and_read(ctx, &[frame], transform)
+}
+
+fn render_sequence_and_read(
+    ctx: &GpuContext,
+    frames: &[&MediaFrame],
+    transform: [f32; 4],
+) -> Vec<u8> {
     let device = &ctx.device;
     let queue = &ctx.queue;
 
@@ -48,7 +60,9 @@ fn render_and_read(ctx: &GpuContext, frame: &MediaFrame, transform: [f32; 4]) ->
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut renderer = MediaRenderer::new(device, wgpu::TextureFormat::Rgba8Unorm);
-    renderer.set_frame(device, queue, frame);
+    for frame in frames {
+        renderer.set_frame(device, queue, frame);
+    }
     renderer.render(device, queue, &view, transform, YuvInfo::default());
 
     let row = padded_row(W);
@@ -95,8 +109,7 @@ fn render_and_read(ctx: &GpuContext, frame: &MediaFrame, transform: [f32; 4]) ->
     for y in 0..H as usize {
         let src = y * row as usize;
         let dst = y * (W * 4) as usize;
-        pixels[dst..dst + (W * 4) as usize]
-            .copy_from_slice(&mapped[src..src + (W * 4) as usize]);
+        pixels[dst..dst + (W * 4) as usize].copy_from_slice(&mapped[src..src + (W * 4) as usize]);
     }
     drop(mapped);
     buffer.unmap();
@@ -150,10 +163,7 @@ fn rgba_frame_is_drawn() {
         green[1] > 200 && green[0] < 60,
         "expected green, got {green:?}"
     );
-    assert!(
-        blue[2] > 200 && blue[0] < 60,
-        "expected blue, got {blue:?}"
-    );
+    assert!(blue[2] > 200 && blue[0] < 60, "expected blue, got {blue:?}");
     assert!(
         white.iter().take(3).all(|value| *value > 200),
         "expected white, got {white:?}"
@@ -224,7 +234,60 @@ fn fit_transform_keeps_aspect_ratio() {
     assert!((cover[1] - 4.0).abs() < 1e-6);
 
     // Zooming never divides by zero.
-    let zoomed =
-        hotview_render::fit_transform((1000, 1000), (500, 500), 3.0, [0.0, 0.0], false);
+    let zoomed = hotview_render::fit_transform((1000, 1000), (500, 500), 3.0, [0.0, 0.0], false);
     assert!((zoomed[0] - 3.0).abs() < 1e-6);
+}
+
+#[test]
+fn same_size_yuv_layout_switch_rebinds_textures() {
+    let Some(ctx) = context() else { return };
+    let cw = W.div_ceil(2) as usize;
+    let ch = H.div_ceil(2) as usize;
+    let make = |chroma| {
+        MediaFrame::Planar(PlanarFrame {
+            width: W,
+            height: H,
+            y: Plane {
+                data: vec![100; (W * H) as usize],
+                stride: W as usize,
+            },
+            chroma,
+            info: YuvInfo::default(),
+            pts_us: None,
+        })
+    };
+    let i420 = make(ChromaLayout::Planar {
+        u: Plane {
+            data: vec![90; cw * ch],
+            stride: cw,
+        },
+        v: Plane {
+            data: vec![180; cw * ch],
+            stride: cw,
+        },
+    });
+    let nv12 = make(ChromaLayout::SemiPlanar {
+        uv: Plane {
+            data: [90, 180].repeat(cw * ch),
+            stride: cw * 2,
+        },
+        vu: false,
+    });
+    let direct = render_and_read(&ctx, &nv12, [1., 1., 0., 0.]);
+    let switched = render_sequence_and_read(&ctx, &[&i420, &nv12], [1., 1., 0., 0.]);
+    assert_eq!(direct, switched);
+    let direct = render_and_read(&ctx, &i420, [1., 1., 0., 0.]);
+    let switched = render_sequence_and_read(&ctx, &[&nv12, &i420], [1., 1., 0., 0.]);
+    assert_eq!(direct, switched);
+    let nv21 = make(ChromaLayout::SemiPlanar {
+        uv: Plane {
+            data: [180, 90].repeat(cw * ch),
+            stride: cw * 2,
+        },
+        vu: true,
+    });
+    assert_eq!(
+        render_and_read(&ctx, &nv12, [1., 1., 0., 0.]),
+        render_sequence_and_read(&ctx, &[&nv12, &nv21], [1., 1., 0., 0.]),
+    );
 }

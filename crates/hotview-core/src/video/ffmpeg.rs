@@ -27,6 +27,15 @@ fn verr(context: &str, err: ffmpeg::Error) -> HotviewError {
     HotviewError::Video(format!("{context}: {err}"))
 }
 
+// Restrict FFmpeg to local files. Playlists and container references must not
+// silently turn opening a local path into HTTP, TCP or an external process.
+fn open_local(path: &Path) -> Result<ffmpeg::format::context::Input> {
+    let canonical = path.canonicalize()?;
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("protocol_whitelist", "file");
+    ffmpeg::format::input_with_dictionary(&canonical, options).map_err(|e| verr("open input", e))
+}
+
 fn is_eagain(err: &ffmpeg::Error) -> bool {
     matches!(err, ffmpeg::Error::Other { errno } if *errno == ffmpeg::util::error::EAGAIN)
 }
@@ -70,7 +79,7 @@ fn scaled_dimensions(width: u32, height: u32, max_dim: u32) -> (u32, u32) {
 /// Probe a video container.
 pub fn probe_video(path: &Path) -> Result<MediaInfo> {
     init()?;
-    let input = ffmpeg::format::input(path).map_err(|e| verr("open input", e))?;
+    let input = open_local(path)?;
     let stream = input
         .streams()
         .best(Type::Video)
@@ -146,7 +155,7 @@ impl FfmpegVideoDecoder {
 
     pub fn open_scaled(path: &Path, max_dim: u32) -> Result<Self> {
         init()?;
-        let input = ffmpeg::format::input(path).map_err(|e| verr("open input", e))?;
+        let input = open_local(path)?;
         let stream = input
             .streams()
             .best(Type::Video)
@@ -170,6 +179,9 @@ impl FfmpegVideoDecoder {
         let (width, height) = (decoder.width(), decoder.height());
         if width == 0 || height == 0 {
             return Err(HotviewError::Video("empty video stream".into()));
+        }
+        if u64::from(width) * u64::from(height) > 64_000_000 {
+            return Err(HotviewError::Video("video exceeds the decoded size limit".into()));
         }
 
         let (dst_w, dst_h) = scaled_dimensions(width, height, max_dim);
@@ -324,7 +336,7 @@ impl FfmpegAudioDecoder {
     pub fn open_with_rate(path: &Path, output_rate: u32) -> Result<Option<Self>> {
         init()?;
         let output_rate = output_rate.clamp(8_000, 192_000);
-        let input = ffmpeg::format::input(path).map_err(|e| verr("open input", e))?;
+        let input = open_local(path)?;
         let Some(stream) = input.streams().best(Type::Audio) else {
             return Ok(None);
         };

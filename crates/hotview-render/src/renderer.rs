@@ -6,14 +6,14 @@ use hotview_core::{ColorMatrix, ColorRange, MediaFrame, PlanarFrame, YuvInfo};
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BufferBindingType, BufferDescriptor,
-    BufferUsages, Device, Extent3d, FilterMode, Origin3d, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,
-    StoreOp, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-    TextureView, TextureViewDescriptor, TextureViewDimension, LoadOp, Operations, PipelineLayoutDescriptor,
-    ColorTargetState, ColorWrites, FragmentState, MultisampleState, PipelineCompilationOptions,
-    PrimitiveState, VertexState,
+    BufferUsages, ColorTargetState, ColorWrites, Device, Extent3d, FilterMode, FragmentState,
+    LoadOp, MultisampleState, Operations, Origin3d, PipelineCompilationOptions,
+    PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 
 #[repr(C)]
@@ -28,8 +28,14 @@ struct Uniforms {
 }
 
 impl Uniforms {
-    fn new(transform: [f32; 4], yuv: YuvInfo) -> Self {
-        let rows = yuv_to_rgb_rows(yuv);
+    fn new(transform: [f32; 4], yuv: YuvInfo, swapped_uv: bool) -> Self {
+        let mut rows = yuv_to_rgb_rows(yuv);
+        if swapped_uv {
+            // Read NV21 as-is; swap chroma coefficients rather than copying planes.
+            for row in &mut rows {
+                row.swap(1, 2);
+            }
+        }
         Self {
             transform,
             coeff0: rows[0],
@@ -46,11 +52,17 @@ fn yuv_to_rgb_rows(info: YuvInfo) -> [[f32; 4]; 3] {
         ColorRange::Full => (1.0_f32, 0.0_f32),
     };
     let (crv, cgu, cgv, cbu) = match (info.matrix, info.range) {
-        (ColorMatrix::Bt601, ColorRange::Limited) => (1.596_026_9, -0.391_762_24, -0.812_967_8, 2.017_232_3),
+        (ColorMatrix::Bt601, ColorRange::Limited) => {
+            (1.596_026_9, -0.391_762_24, -0.812_967_8, 2.017_232_3)
+        }
         (ColorMatrix::Bt601, ColorRange::Full) => (1.402, -0.344_136, -0.714_136, 1.772),
-        (ColorMatrix::Bt709, ColorRange::Limited) => (1.792_741_1, -0.213_248_53, -0.532_909_5, 2.112_402_3),
+        (ColorMatrix::Bt709, ColorRange::Limited) => {
+            (1.792_741_1, -0.213_248_53, -0.532_909_5, 2.112_402_3)
+        }
         (ColorMatrix::Bt709, ColorRange::Full) => (1.574_8, -0.187_324_38, -0.468_124_05, 1.855_6),
-        (ColorMatrix::Bt2020, ColorRange::Limited) => (1.678_67, -0.187_326_51, -0.650_441_5, 2.141_768),
+        (ColorMatrix::Bt2020, ColorRange::Limited) => {
+            (1.678_67, -0.187_326_5, -0.650_441_5, 2.141_768)
+        }
         (ColorMatrix::Bt2020, ColorRange::Full) => (1.4746, -0.164_553_23, -0.571_353_1, 1.881_4),
     };
     let half = 128.0 / 255.0;
@@ -88,6 +100,7 @@ pub struct MediaRenderer {
     kind: FrameKind,
     size: (u32, u32),
     uniforms: Uniforms,
+    swapped_uv: bool,
 }
 
 impl MediaRenderer {
@@ -238,7 +251,8 @@ impl MediaRenderer {
             dummy,
             kind: FrameKind::None,
             size: (0, 0),
-            uniforms: Uniforms::new([1.0, 1.0, 0.0, 0.0], YuvInfo::default()),
+            uniforms: Uniforms::new([1.0, 1.0, 0.0, 0.0], YuvInfo::default(), false),
+            swapped_uv: false,
         }
     }
 
@@ -252,9 +266,19 @@ impl MediaRenderer {
 
     /// Upload a frame, recreating textures when the size or layout changes.
     pub fn set_frame(&mut self, device: &Device, queue: &Queue, frame: &MediaFrame) {
+        let fits = |w, h| {
+            let limit = device.limits().max_texture_dimension_2d;
+            w > 0 && h > 0 && w <= limit && h <= limit
+        };
         match frame {
             MediaFrame::Rgba(rgba) => {
                 let size = (rgba.width, rgba.height);
+                if !fits(size.0, size.1)
+                    || u64::try_from(rgba.data.len()).ok()
+                        != Some(u64::from(size.0) * u64::from(size.1) * 4)
+                {
+                    return;
+                }
                 let texture = ensure_texture(
                     device,
                     &mut self.plane0,
@@ -284,12 +308,28 @@ impl MediaRenderer {
                 );
                 let changed = self.kind != FrameKind::Rgba || self.size != size;
                 self.kind = FrameKind::Rgba;
+                self.swapped_uv = false;
                 self.size = size;
                 if changed {
                     self.rebuild_bind_group(device);
                 }
             }
             MediaFrame::Planar(planar) => {
+                let cw = planar.width.div_ceil(2);
+                let ch = planar.height.div_ceil(2);
+                if !fits(planar.width, planar.height)
+                    || !valid_plane(&planar.y, planar.width, planar.height)
+                    || !match &planar.chroma {
+                        hotview_core::ChromaLayout::Planar { u, v } => {
+                            valid_plane(u, cw, ch) && valid_plane(v, cw, ch)
+                        }
+                        hotview_core::ChromaLayout::SemiPlanar { uv, .. } => {
+                            uv.stride % 2 == 0 && valid_plane(uv, cw * 2, ch)
+                        }
+                    }
+                {
+                    return;
+                }
                 self.upload_planar(device, queue, planar);
             }
         }
@@ -297,7 +337,15 @@ impl MediaRenderer {
 
     fn upload_planar(&mut self, device: &Device, queue: &Queue, frame: &PlanarFrame) {
         let y_size = (frame.width, frame.height);
-        let changed_kind = self.kind != FrameKind::YuvPlanar && self.kind != FrameKind::YuvSemi;
+        let kind = match &frame.chroma {
+            hotview_core::ChromaLayout::Planar { .. } => FrameKind::YuvPlanar,
+            hotview_core::ChromaLayout::SemiPlanar { .. } => FrameKind::YuvSemi,
+        };
+        let changed_kind = self.kind != kind;
+        self.swapped_uv = matches!(
+            &frame.chroma,
+            hotview_core::ChromaLayout::SemiPlanar { vu: true, .. }
+        );
 
         ensure_texture(
             device,
@@ -316,7 +364,7 @@ impl MediaRenderer {
             frame.height,
         );
 
-        let (kind, chroma_w, chroma_h) = match &frame.chroma {
+        match &frame.chroma {
             hotview_core::ChromaLayout::Planar { u, v } => {
                 let cw = frame.width.div_ceil(2);
                 let ch = frame.height.div_ceil(2);
@@ -352,21 +400,10 @@ impl MediaRenderer {
                     cw,
                     ch,
                 );
-                (FrameKind::YuvPlanar, cw, ch)
             }
-            hotview_core::ChromaLayout::SemiPlanar { uv, vu } => {
+            hotview_core::ChromaLayout::SemiPlanar { uv, .. } => {
                 let cw = frame.width.div_ceil(2);
                 let ch = frame.height.div_ceil(2);
-                let data: std::borrow::Cow<'_, [u8]> = if *vu {
-                    // NV21: swap U and V so the shader always sees NV12.
-                    let mut swapped = uv.data.clone();
-                    for pair in swapped.chunks_exact_mut(2) {
-                        pair.swap(0, 1);
-                    }
-                    std::borrow::Cow::Owned(swapped)
-                } else {
-                    std::borrow::Cow::Borrowed(&uv.data)
-                };
                 ensure_texture(
                     device,
                     &mut self.plane1,
@@ -378,16 +415,13 @@ impl MediaRenderer {
                 write_plane(
                     queue,
                     self.plane1.as_ref().expect("uv texture"),
-                    &data,
+                    &uv.data,
                     uv.stride,
                     cw,
                     ch,
                 );
-                (FrameKind::YuvSemi, cw, ch)
             }
         };
-        let _ = chroma_w;
-        let _ = chroma_h;
         let changed = changed_kind || self.size != y_size;
         self.kind = kind;
         self.size = y_size;
@@ -447,7 +481,7 @@ impl MediaRenderer {
         transform: [f32; 4],
         yuv: YuvInfo,
     ) {
-        self.uniforms = Uniforms::new(transform, yuv);
+        self.uniforms = Uniforms::new(transform, yuv, self.swapped_uv);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
 
         let pipeline = match self.kind {
@@ -531,6 +565,16 @@ fn ensure_texture<'a>(
     slot.as_ref().expect("texture")
 }
 
+fn valid_plane(plane: &hotview_core::Plane, row_bytes: u32, rows: u32) -> bool {
+    let stride = plane.stride;
+    stride >= row_bytes as usize
+        && u32::try_from(stride).is_ok()
+        && stride
+            .checked_mul(rows.saturating_sub(1) as usize)
+            .and_then(|offset| offset.checked_add(row_bytes as usize))
+            .is_some_and(|required| plane.data.len() >= required)
+}
+
 /// Upload one plane honouring the source stride.
 fn write_plane(
     queue: &Queue,
@@ -542,11 +586,6 @@ fn write_plane(
 ) {
     let width = width.max(1);
     let height = height.max(1);
-    let stride = stride.max(width as usize);
-    let needed = stride * height as usize;
-    if data.len() < needed {
-        return;
-    }
     queue.write_texture(
         TexelCopyTextureInfo {
             texture,

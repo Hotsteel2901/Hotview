@@ -59,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Keep version.sh (commit count) consistent with the Release job.
+          # Full history preserves the monotonic Android build code.
           fetch-depth: 0
 
       - name: Set up JDK 25
@@ -143,7 +143,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}"
           VERSION_NAME=$(sh ../packaging/version.sh)
-          VERSION_CODE=$(git -C .. rev-list --count HEAD)
+          VERSION_CODE=$((11000 + $(git -C .. rev-list --count HEAD)))
           GRADLE_ARGS="--no-daemon -PversionName=$VERSION_NAME -PversionCode=$VERSION_CODE"
           if [ "${{ inputs.build_aab }}" = "true" ]; then
             ./gradlew $GRADLE_ARGS :app:assembleRelease :app:bundleRelease

@@ -1,5 +1,6 @@
 package com.hotsteel.hotview.ui
 
+import androidx.compose.ui.res.painterResource
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -31,12 +32,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -117,7 +112,7 @@ fun AboutScreen(onBack: () -> Unit) {
             ) {
                 IconButton(onClick = onBack) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        painter = painterResource(R.drawable.ic_field_arrow_back),
                         contentDescription = stringResource(R.string.action_back),
                     )
                 }
@@ -172,7 +167,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Column(Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Filled.Info,
+                            painter = painterResource(R.drawable.ic_field_info),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                         )
@@ -223,7 +218,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(18.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Code,
+                        painter = painterResource(R.drawable.ic_field_code),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(28.dp),
@@ -243,7 +238,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         )
                     }
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        painter = painterResource(R.drawable.ic_field_open_in_new),
                         contentDescription = stringResource(R.string.action_open_github),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -275,7 +270,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         modifier = Modifier.padding(top = 12.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Favorite,
+                            painter = painterResource(R.drawable.ic_field_favorite),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(16.dp),

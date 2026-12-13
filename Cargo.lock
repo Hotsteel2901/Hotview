@@ -1420,11 +1420,12 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hotview-core"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "ffmpeg-next",
  "image",
  "log",
+ "moxcms",
  "ndk-sys",
  "rayon",
  "thiserror 2.0.21",
@@ -1432,15 +1433,15 @@ dependencies = [
 
 [[package]]
 name = "hotview-desktop"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
- "anyhow",
  "cpal",
  "crossbeam-channel",
  "eframe",
  "egui",
  "env_logger",
  "hotview-core",
+ "image",
  "log",
  "rayon",
  "rfd",
@@ -1448,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "hotview-render"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "hotview-core",

@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
+use raw_window_handle::{
+    AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
 use wgpu::{
     Adapter, Backends, Device, DeviceDescriptor, Instance, InstanceDescriptor, PowerPreference,
     Queue, RequestAdapterOptions, Surface, SurfaceTargetUnsafe,
@@ -20,7 +22,13 @@ impl GpuContext {
     /// Create a context using Vulkan (Android/desktop), with GLES as a fallback.
     pub fn new() -> Result<Arc<Self>, String> {
         let mut descriptor = InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = Backends::VULKAN | Backends::GL;
+        descriptor.backends = if cfg!(target_os = "macos") {
+            Backends::METAL
+        } else if cfg!(target_os = "windows") {
+            Backends::DX12 | Backends::VULKAN | Backends::GL
+        } else {
+            Backends::VULKAN | Backends::GL
+        };
         let instance = Instance::new(descriptor);
         Self::with_instance(instance)
     }

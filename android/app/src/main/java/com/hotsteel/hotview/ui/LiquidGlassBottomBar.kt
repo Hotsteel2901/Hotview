@@ -1,5 +1,6 @@
 package com.hotsteel.hotview.ui
 
+import androidx.compose.ui.res.painterResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -219,7 +220,7 @@ private fun RowScope.BarItem(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            imageVector = tab.icon,
+            painter = painterResource(tab.iconRes),
             contentDescription = stringResource(tab.labelRes),
             tint = tint,
             modifier = Modifier.size(23.dp),
